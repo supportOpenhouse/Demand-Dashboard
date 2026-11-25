@@ -402,6 +402,18 @@ function buildLoanReferralEmail({ referral }) {
   };
 }
 
+// Internal people copied on both booking mails (the buyer mail and the CP /
+// Brokerage Details mail) by the home's city. Added on the server at preview
+// and send, on top of whatever the modal sends, so a draft saved before a name
+// was added here still picks it up.
+const CITY_RECIPIENTS = {
+  ghaziabad: ['priyanshi.nema@openhouse.in'], // Priyanshi Nema (CRM)
+};
+
+function cityRecipients(property) {
+  return CITY_RECIPIENTS[String((property && property.city) || '').trim().toLowerCase()] || [];
+}
+
 async function sendMail({ to, subject, html }) {
   const transporter = getTransporter();
   const from = process.env.SMTP_FROM || process.env.SMTP_USER;
@@ -414,4 +426,4 @@ async function sendMail({ to, subject, html }) {
   return info;
 }
 
-module.exports = { buildBookingEmail, buildBrokerEmail, buildLoanReferralEmail, sendMail };
+module.exports = { buildBookingEmail, buildBrokerEmail, buildLoanReferralEmail, cityRecipients, sendMail };

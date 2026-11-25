@@ -27,7 +27,7 @@
 const { pool, logActivity, isHiddenTestUnit } = require('../_db');
 const { saveChannelPartnerEmail } = require('../_cpdb');
 const { requireAuth, canEdit, setCors } = require('../_auth');
-const { buildBookingEmail, buildBrokerEmail, sendMail } = require('../_email');
+const { buildBookingEmail, buildBrokerEmail, cityRecipients, sendMail } = require('../_email');
 const { bookingAlert } = require('../_whatsapp');
 
 const PAYMENT_METHODS = ['UPI', 'NEFT', 'IMPS', 'RTGS', 'Cheque', 'Cash', 'Other'];
@@ -492,12 +492,14 @@ async function uploadPaymentScreenshot(req, res) {
   return res.status(200).json({ success: true, url: data.secure_url });
 }
 
-// Effective mailing list = curated CP-RM `recipients` + buyer_email + co_buyer_email.
+// Effective mailing list = curated CP-RM `recipients` + the city's people
+// (cityRecipients) + brokers + buyer_email + co_buyer_email.
 // Deduped case-insensitively, preserving first occurrence order. Used for both
 // the preview "To:" line and the actual SMTP send.
-function effectiveRecipients(clean) {
+function effectiveRecipients(clean, property) {
   const all = [
     ...(clean.recipients || []),
+    ...cityRecipients(property),
     ...(clean.broker_emails || []),
     ...(clean.buyer_email ? [clean.buyer_email] : []),
     ...(clean.co_buyer_email ? [clean.co_buyer_email] : []),
@@ -514,9 +516,11 @@ function effectiveRecipients(clean) {
 // Recipient list for the broker (CP) mail = brokers + CP RMs + internal. The
 // `recipients` array already carries the CP RMs and the fixed internal addresses
 // (seeded as defaults in the modal). Buyer / co-buyer emails are deliberately
-// excluded so brokerage figures never reach the buyer.
-function cpRecipients(clean) {
-  const all = [...(clean.broker_emails || []), ...(clean.recipients || [])];
+// excluded so brokerage figures never reach the buyer. The city's people
+// (cityRecipients) are added when `property` is passed; the "at least one CP
+// recipient" check calls it without, so they never count as the CP.
+function cpRecipients(clean, property) {
+  const all = [...(clean.broker_emails || []), ...(clean.recipients || []), ...cityRecipients(property)];
   const seen = new Set();
   return all.filter(e => {
     const k = String(e).toLowerCase();
@@ -679,7 +683,7 @@ const handleBookingRequest = async (req, res) => {
     });
     return res.status(200).json({
       success: true, subject, html,
-      recipients: effectiveRecipients(clean),
+      recipients: effectiveRecipients(clean, property),
     });
   }
 
@@ -693,7 +697,7 @@ const handleBookingRequest = async (req, res) => {
     });
     return res.status(200).json({
       success: true, subject, html,
-      recipients: cpRecipients(clean),
+      recipients: cpRecipients(clean, property),
     });
   }
 
@@ -714,8 +718,8 @@ const handleBookingRequest = async (req, res) => {
         cpErrors.push(`Brokerage split (${clean.brokerage_ats_amount + clean.brokerage_registry_amount}) must total the brokerage amount (${clean.brokerage_amount})`);
       }
     }
-    const cpTo = cpRecipients(clean);
-    if (!cpTo.length) cpErrors.push('At least one CP recipient (broker or CP RM) is required');
+    const cpTo = cpRecipients(clean, property);
+    if (!cpRecipients(clean).length) cpErrors.push('At least one CP recipient (broker or CP RM) is required');
     if (cpErrors.length) return res.status(400).json({ success: false, error: cpErrors.join('; ') });
 
     // A repeat CP mail is the rebooking case (new buyer, new brokerage) —
@@ -1025,7 +1029,7 @@ const handleBookingRequest = async (req, res) => {
     submittedByName: user.name,
   });
 
-  const mailTo = effectiveRecipients(clean);
+  const mailTo = effectiveRecipients(clean, property);
   try {
     await sendMail({ to: mailTo, subject, html });
   } catch (err) {
