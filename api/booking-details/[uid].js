@@ -24,7 +24,8 @@
 // All writes wrapped in a transaction; mail send happens AFTER commit so a
 // failed send doesn't leave an orphan unsent row in the DB.
 
-const { pool, logActivity, isHiddenTestUnit } = require('../_db');
+const { pool, logActivity, isHiddenTestUnit, tmdPool } = require('../_db');
+const { hasActiveExit, bookingBlockReason } = require('../_exits');
 const { saveChannelPartnerEmail } = require('../_cpdb');
 const { requireAuth, canEdit, setCors } = require('../_auth');
 const { buildBookingEmail, buildBrokerEmail, cityRecipients, sendMail } = require('../_email');
@@ -424,9 +425,27 @@ const ALERT_REFUSED = {
   not_found: [404, 'Booking not found'],
   error: [500, 'Could not send the booking alert'],
 };
+// Not for sale (Dead, or an exit open in TMD): answers 409 with the reason and returns
+// true. If the check itself can't run, answers 503 — never let a booking through blind.
+async function refuseIfNotForSale(res, uid) {
+  try {
+    const cur = await pool.query('SELECT availability_status FROM demand_details WHERE uid = $1', [uid]);
+    const availability = cur.rows[0] ? cur.rows[0].availability_status : null;
+    const blocked = bookingBlockReason({ availability, exitActive: await hasActiveExit(tmdPool, uid) });
+    if (!blocked) return false;
+    res.status(409).json({ success: false, blocked: true, error: blocked });
+  } catch (e) {
+    console.error('[booking-details] not-for-sale check failed for', uid, e.message);
+    res.status(503).json({ success: false, error: "Couldn't check whether this home is still for sale. Try again in a minute." });
+  }
+  return true;
+}
+
 async function sendBookingAlert(req, res, uid, user) {
   const id = Number((req.body || {}).booking_id) || null;
   if (!id) return res.status(400).json({ success: false, error: 'Save the booking first' });
+  // A conditional booking saved before the exit started must not send its alert now.
+  if (await refuseIfNotForSale(res, uid)) return;
   const row = (await pool.query(
     `SELECT * FROM booking_details WHERE id = $1 AND uid = $2`, [id, uid])).rows[0];
   if (!row) return res.status(404).json({ success: false, error: 'Booking not found' });
@@ -673,6 +692,15 @@ const handleBookingRequest = async (req, res) => {
   const property = await loadProperty(uid);
   if (!property) return res.status(404).json({ success: false, error: 'Property not found' });
 
+  // Not for sale: a Dead home, or one TMD has started an exit on (TMD stores that
+  // as Dead too, and keeps the exit in its own property_exits). Saving a booking
+  // here would flip the home to Booked and put it back in front of everyone, while
+  // TMD still holds the exit open — and a later call-off would wipe the booking.
+  // Previews write nothing and stay allowed.
+  if (action === 'save' || action === 'send' || action === 'send_cp') {
+    if (await refuseIfNotForSale(res, uid)) return;
+  }
+
   // ── action: preview — no DB write, no mail send. Just return rendered HTML.
   if (action === 'preview') {
     const { subject, html } = buildBookingEmail({
@@ -785,7 +813,8 @@ const handleBookingRequest = async (req, res) => {
           `INSERT INTO demand_details (uid, availability_status, updated_by)
            VALUES ($1, 'Booked', $2)
            ON CONFLICT (uid) DO UPDATE
-             SET availability_status = 'Booked', updated_by = $2, updated_at = NOW()`,
+             SET availability_status = 'Booked', updated_by = $2, updated_at = NOW()
+         WHERE demand_details.availability_status IS DISTINCT FROM 'Dead'`,
           [uid, user.email]
         );
       }
@@ -864,7 +893,8 @@ const handleBookingRequest = async (req, res) => {
          VALUES ($1, 'Booked', $2)
          ON CONFLICT (uid) DO UPDATE
            SET availability_status = 'Booked', updated_by = $2, updated_at = NOW()
-         WHERE demand_details.availability_status IS DISTINCT FROM 'Booked'`,
+         WHERE demand_details.availability_status IS DISTINCT FROM 'Booked'
+           AND demand_details.availability_status IS DISTINCT FROM 'Dead'`,
         [uid, user.email]
       );
     };
@@ -1000,7 +1030,8 @@ const handleBookingRequest = async (req, res) => {
         `INSERT INTO demand_details (uid, availability_status, updated_by)
          VALUES ($1, 'Booked', $2)
          ON CONFLICT (uid) DO UPDATE
-           SET availability_status = 'Booked', updated_by = $2, updated_at = NOW()`,
+           SET availability_status = 'Booked', updated_by = $2, updated_at = NOW()
+         WHERE demand_details.availability_status IS DISTINCT FROM 'Dead'`,
         [uid, user.email]
       );
     }

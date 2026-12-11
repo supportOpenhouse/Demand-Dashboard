@@ -121,7 +121,17 @@ const AVAILABILITY_CLASS = {
   'Booked':    'avail-amber',
   'Sold':      'avail-red',
   'Dead':      'avail-gray',
+  'Exit Initiated': 'avail-exit',
 };
+
+// What the board shows for a row's availability. A home TMD has started an exit
+// on is stored as 'Dead' (so every Dead rule — hidden from managers/viewers, no
+// visit booking, no booking — still applies); /api/list flags it exit_initiated
+// from TMD's property_exits and admins see "Exit Initiated" instead of "Dead".
+function availabilityLabel(r) {
+  const v = (r && r.availability_status) || 'Available';
+  return (v === 'Dead' && r.exit_initiated) ? 'Exit Initiated' : v;
+}
 // `tokenType` is optional: when the row is Booked it prints "Normal token" /
 // "Conditional token" beneath the pill, so the board distinguishes a settled
 // booking from one taken on a conditional token. Only meaningful while Booked —
@@ -145,14 +155,14 @@ function renderAvailabilityPill(value, tokenType) {
 // server refuses these writes regardless, so leaving the control live would
 // only produce an error toast after the fact.
 function renderAvailabilityHeaderControl(r) {
-  const current = r.availability_status || 'Available';
+  const current = availabilityLabel(r);
   const cls = AVAILABILITY_CLASS[current] || 'avail-green';
   // Availability is now owned entirely by the Transaction CRM — every status
   // change (including releasing a booked unit) happens there, so this control is
   // display-only. The CRM cancel also archives the booking and resets the buyer
   // journey; flipping the pill here would do none of that and leave the two
   // systems disagreeing, which is what it did before.
-  const external = current === 'Sold' || current === 'Dead';
+  const external = current === 'Sold' || current === 'Dead' || current === 'Exit Initiated';
   const locked = true;
 
   // A locked row may sit on a value that is no longer offered, so the current
@@ -164,7 +174,9 @@ function renderAvailabilityHeaderControl(r) {
     .map(o => `<option value="${esc(o)}"${o === current ? ' selected' : ''}>${esc(o)}</option>`)
     .join('');
 
-  const tip = external
+  const tip = current === 'Exit Initiated'
+    ? 'Exit initiated in TMD — not for sale. Stored as Dead until TMD completes or calls off the exit.'
+    : external
     ? `Marked ${current} by the external system — not editable here.`
     : 'Availability is managed in the Transaction CRM — change it there.';
 
@@ -884,7 +896,7 @@ function renderRow(r) {
       <td class="col-project">${renderProjectStatus(r.project_status)}</td>
       <td>${esc(r.owner_name || '—')}<div class="prop-unit col-contact">${esc(r.contact_no || '')}</div></td>
       <td class="col-status">
-        ${renderAvailabilityPill(r.availability_status, r.token_type)}
+        ${renderAvailabilityPill(availabilityLabel(r), r.token_type)}
         ${(r.possession_status || r.occupancy_status)
           ? `<div class="prop-unit">${esc(r.possession_status || r.occupancy_status)}</div>`
           : ''}
@@ -1515,7 +1527,51 @@ const HOME_STATUS_META = {
   Arc:           { label: 'Archived',    bg: '#f3f4f6', fg: '#6b7280' },
   Archive:       { label: 'Archived',    bg: '#f3f4f6', fg: '#6b7280' },
   Archived:      { label: 'Archived',    bg: '#f3f4f6', fg: '#6b7280' },
+  Sd:            { label: 'Sold',        bg: '#fee2e2', fg: '#991b1b' },
+  EI:            { label: 'Exit Initiated', bg: '#ffedd5', fg: '#9a3412' },
+  'Exit Initiated': { label: 'Exit Initiated', bg: '#ffedd5', fg: '#9a3412' },
+  Dead:          { label: 'Dead',        bg: '#f3f4f6', fg: '#4b5563' },
+  Frf:           { label: 'Forfeited',   bg: '#f3f4f6', fg: '#4b5563' },
+  Forfeit:       { label: 'Forfeited',   bg: '#f3f4f6', fg: '#4b5563' },
+  CPA:           { label: 'Cancelled Post AMA', bg: '#f3f4f6', fg: '#4b5563' },
+  'Cancelled Post AMA': { label: 'Cancelled Post AMA', bg: '#f3f4f6', fg: '#4b5563' },
+  'Hidden on app': { label: 'Hidden on app', bg: '#f3f4f6', fg: '#4b5563' },
 };
+
+// Update Home re-lists a home as Coming Soon, so it is refused on homes that are
+// not for sale. Same list as BLOCKED_CORE_STATUSES in api/_exits.js, which the
+// server enforces on publish — this copy only greys the button out early.
+const UH_BLOCKED_CORE = new Set(['ei', 'exit initiated', 'dead', 'frf', 'forfeit', 'forfeited',
+  'cpa', 'cancelled post ama', 'sd', 'sold']);
+
+// Why Update Home is off for a row, or null. Uses the row (Dead / Sold / Exit
+// Initiated, decided server-side in /api/list) and, once fetched, core's own
+// listing status. Core hides Exit Initiated / Dead / Forfeit / CPA homes from
+// get-home-details (404), so a 404 counts as not-for-sale too.
+function updateHomeBlock(r) {
+  if (!r) return null;
+  if (r.update_home_block) return r.update_home_block;
+  const st = r.core_home_id != null ? state.homeStatus[r.core_home_id] : null;
+  if (st && st.code && UH_BLOCKED_CORE.has(String(st.code).trim().toLowerCase())) {
+    return `This home is ${st.code} on the app — it cannot be re-listed from here.`;
+  }
+  if (st && st.notFound) {
+    return 'This home is hidden on the app (exit initiated, dead, forfeited or cancelled) — it cannot be re-listed from here.';
+  }
+  return null;
+}
+
+function renderUpdateHomeButton(r) {
+  const why = updateHomeBlock(r);
+  if (why) {
+    return `<button type="button" class="btn btn-primary" disabled title="${esc(why)}">🏠 Update Home</button>
+      <span class="uh-blocked-note">${esc(why)}</span>`;
+  }
+  return `<button type="button" class="btn btn-primary"
+              data-update-home-uid="${esc(r.uid)}" data-core-home-id="${esc(r.core_home_id)}">
+        🏠 Update Home
+      </button>`;
+}
 
 function homeStatusBadgeStyle(bg, fg) {
   return `display:inline-block;padding:2px 10px;border-radius:999px;font-size:12px;font-weight:600;background:${bg};color:${fg};`;
@@ -1611,7 +1667,9 @@ async function fetchHomeStatus(coreHomeId, force) {
     const r = await fetch('/api/core-home/details?id=' + encodeURIComponent(coreHomeId), { credentials: 'include' });
     const data = await r.json();
     state.homeStatus[coreHomeId] = (!r.ok || !data.success)
-      ? { error: data.error || ('HTTP ' + r.status) }
+      ? (r.status === 404
+          ? { code: 'Hidden on app', notFound: true }
+          : { error: data.error || ('HTTP ' + r.status) })
       : { code: extractListingStatus(data.home), home: data.home };
   } catch (e) {
     state.homeStatus[coreHomeId] = { error: e.message };
@@ -1622,6 +1680,11 @@ async function fetchHomeStatus(coreHomeId, force) {
 function updateHomeStatusBadge(coreHomeId) {
   document.querySelectorAll(`[data-home-status-for="${cssEscape(String(coreHomeId))}"]`).forEach(el => {
     el.innerHTML = renderHomeStatusBadge(state.homeStatus[coreHomeId]);
+  });
+  // The button depends on the status just fetched — re-render it alongside.
+  document.querySelectorAll(`[data-update-home-btn-for="${cssEscape(String(coreHomeId))}"]`).forEach(el => {
+    const row = (state.rows || []).find(x => String(x.core_home_id) === String(coreHomeId));
+    if (row) el.innerHTML = renderUpdateHomeButton(row);
   });
 }
 
@@ -1640,10 +1703,7 @@ function renderUpdateHomeBlock(r) {
     <div class="update-home-row" style="margin-top:14px;display:flex;align-items:center;gap:12px;flex-wrap:wrap;">
       <div class="field-lbl" style="min-width:auto;">Listing</div>
       <span data-home-status-for="${esc(r.core_home_id)}">${renderHomeStatusBadge(state.homeStatus[r.core_home_id])}</span>
-      <button type="button" class="btn btn-primary"
-              data-update-home-uid="${esc(r.uid)}" data-core-home-id="${esc(r.core_home_id)}">
-        🏠 Update Home
-      </button>
+      <span data-update-home-btn-for="${esc(r.core_home_id)}" style="display:contents;">${renderUpdateHomeButton(r)}</span>
     </div>`;
 }
 
@@ -1805,7 +1865,7 @@ function syncAvailabilityUI(uid, value) {
   // Header select
   const sel = document.querySelector(`select.avail-select[data-uid="${cssEscape(uid)}"]`);
   if (sel) {
-    sel.classList.remove('avail-green', 'avail-amber', 'avail-red', 'avail-gray');
+    sel.classList.remove('avail-green', 'avail-amber', 'avail-red', 'avail-gray', 'avail-exit');
     sel.classList.add(cls);
   }
 
@@ -1945,7 +2005,7 @@ function syncOccupancyDisplay(uid) {
     const cell = tr.querySelector('.col-status');
     if (cell) {
       cell.innerHTML = `
-        ${renderAvailabilityPill(r.availability_status, r.token_type)}
+        ${renderAvailabilityPill(availabilityLabel(r), r.token_type)}
         ${subtitle ? `<div class="prop-unit">${esc(subtitle)}</div>` : ''}
       `;
     }
@@ -2087,7 +2147,7 @@ function exportCsv() {
     ['Photo Links', r => collectImages(r).map(i => i.url).join(' | ')],
     ['Video Link', 'video_link'],
     ['Supply Status', 'supply_status'],
-    ['Availability', r => r.availability_status || 'Available'],
+    ['Availability', r => availabilityLabel(r)],
     ['Gift Committed', r => formatGift(r)],
     ['Origin', r => r.origin === 'legacy' ? 'Legacy (CSV)' : 'Supply pipeline'],
   ];
@@ -4098,6 +4158,8 @@ async function openUpdateHomeModal(uid) {
   const row = state.rows.find(r => r.uid === uid);
   if (!row) return;
   if (row.core_home_id == null) { showToast('This property is not linked to a core home', 'error'); return; }
+  const blockedWhy = updateHomeBlock(row);
+  if (blockedWhy) { showToast(blockedWhy, 'error'); return; }
 
   updateHomeState.uid = uid;
   updateHomeState.coreHomeId = row.core_home_id;

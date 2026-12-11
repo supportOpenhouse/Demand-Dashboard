@@ -243,6 +243,8 @@ tbody tr.expand-row td {
 .avail-pill.avail-amber { background: #fef3c7; color: #92400e; }
 .avail-pill.avail-red   { background: #fee2e2; color: #b91c1c; }
 .avail-pill.avail-gray  { background: #e5e7eb; color: #4b5563; }
+/* Exit Initiated: TMD has started an exit; stored as Dead, shown to admins only. */
+.avail-pill.avail-exit  { background: #ffedd5; color: #9a3412; }
 
 /* Token type under the Booked pill. Conditional is called out in amber because
    it means no mails went out — the booking is real but incomplete. */
@@ -271,6 +273,9 @@ tbody tr.expand-row td {
 .avail-select.avail-amber { background-color: #fef3c7; color: #92400e; }
 .avail-select.avail-red   { background-color: #fee2e2; color: #b91c1c; }
 .avail-select.avail-gray  { background-color: #e5e7eb; color: #4b5563; }
+.avail-select.avail-exit  { background-color: #ffedd5; color: #9a3412; }
+/* Why Update Home is switched off (Dead / Sold / Exit Initiated / Forfeited / CPA). */
+.uh-blocked-note { font-size: 12px; color: #9a3412; }
 .avail-select:focus       { outline: 2px solid rgba(99,102,241,.4); outline-offset: 1px; }
 
 /* Submit Details button — appears only when status === Booked. */
