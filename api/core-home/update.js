@@ -4,8 +4,52 @@
 // we forward it as a PATCH with the server-held key. Publishing always moves the
 // home to Coming Soon (listingStatus = 'CS') and the backend auto-adds a Coming
 // Soon photo. Admin + manager only.
+//
+// REFUSED for homes that are not for sale: Dead or Sold here, an active Exit
+// Initiated in TMD, or a core listing of Exit Initiated / Dead / Forfeit /
+// Cancelled Post AMA / Sold. Publishing forces Coming Soon, so one click on such a
+// home would put it back on the app, the website and the live inventory sheet.
 const { requireAuth, canEdit, setCors } = require('../_auth');
 const { coreFetch } = require('../_core');
+const { pool, tmdPool } = require('../_db');
+const { hasActiveExit, updateHomeBlockReason } = require('../_exits');
+
+// Everything we know about whether this core home may be re-listed. The dashboard
+// row is found by core_home_id (newest row wins if two are linked to one home).
+async function listingGuard(homeId) {
+  const id = Number(homeId);
+  let availability = null, uid = null;
+  if (Number.isFinite(id)) {
+    const { rows } = await pool.query(
+      `SELECT x.uid, COALESCE(dd.availability_status, 'Available') AS availability_status
+         FROM (
+           SELECT uid, updated_at FROM properties WHERE core_home_id = $1
+           UNION ALL
+           SELECT uid, updated_at FROM legacy_properties WHERE core_home_id = $1
+         ) x
+         LEFT JOIN demand_details dd ON dd.uid = x.uid
+        ORDER BY x.updated_at DESC NULLS LAST
+        LIMIT 1`, [id]);
+    if (rows[0]) { uid = rows[0].uid; availability = rows[0].availability_status; }
+  }
+  const exitActive = uid ? await hasActiveExit(tmdPool, uid) : false;
+
+  // Core's own view. get-home-details answers 404 only for homes it hides
+  // (Exit Initiated / Dead / Forfeit / CPA) or ids that do not exist; either way
+  // there is nothing to publish. Any other failure (5xx, network) does not block —
+  // the dashboard value above already covers Dead and Sold.
+  let coreStatus = null, coreHidden = false;
+  const det = await coreFetch('/get-home-details/', { query: { id: homeId } });
+  if (det.ok) {
+    const h = det.data && typeof det.data.home === 'object' && det.data.home ? det.data.home : det.data;
+    coreStatus = h && (h.listingStatus || h.listing_status || null);
+  } else if (det.status === 404) {
+    coreHidden = true;
+  } else {
+    console.warn('[/api/core-home/update] status check skipped: get-home-details', det.status);
+  }
+  return updateHomeBlockReason({ availability, exitActive, coreStatus, coreHidden });
+}
 
 module.exports = async (req, res) => {
   setCors(res);
@@ -26,6 +70,16 @@ module.exports = async (req, res) => {
   if (body.listingStatus == null && body.listing_status == null) {
     body.listingStatus = 'CS';
   }
+
+  // Fails closed: if we cannot tell whether the home is for sale, do not re-list it.
+  let blocked;
+  try {
+    blocked = await listingGuard(body.homeId != null ? body.homeId : body.home_id);
+  } catch (err) {
+    console.error('[/api/core-home/update] status check failed:', err.message);
+    return res.status(503).json({ success: false, error: 'Could not check whether this home is for sale — try again.' });
+  }
+  if (blocked) return res.status(409).json({ success: false, blocked: true, error: blocked });
 
   let { ok, status, data } = await coreFetch('/update-home/', { method: 'PATCH', body });
 

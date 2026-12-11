@@ -1,8 +1,9 @@
 const { pool, getPropertiesColumns, hasCol, masterSocietiesHasAffordable,
         masterSocietiesHasMicroMarket, SUPPLY_READY_STATUSES,
         stripAdminOnlyColumns, stripStaffOnlyColumns,
-        canSeeTestUnits, notTestUnitSql } = require('./_db');
+        canSeeTestUnits, notTestUnitSql, tmdPool } = require('./_db');
 const { requireAuth, setCors } = require('./_auth');
+const { activeExitUids, updateHomeBlockReason } = require('./_exits');
 
 // Typed projection list shared by both sides of the UNION ALL. Each tuple is:
 //   [source column on properties, source column on legacy_properties, output alias, postgres type]
@@ -816,6 +817,23 @@ module.exports = async (req, res) => {
               ? Number(r.guaranteed_sale_price) * 1.08
               : null);
       if (!Number.isFinite(r.default_price_lakhs)) r.default_price_lakhs = null;
+    }
+
+    // Exit Initiated. TMD stores an exit-in-progress home as 'Dead' here, so only
+    // TMD's property_exits can tell it apart from a real Dead. Dead rows reach
+    // admins only (hideDead above), so this lookup runs only when an admin's page
+    // holds Dead rows. availability_status itself is NOT changed — the tag is a
+    // separate flag the board renders in place of "Dead". TMD unreachable → the
+    // home just reads "Dead", as before.
+    const deadUids = rows.filter(r => r.availability_status === 'Dead').map(r => r.uid);
+    const exitUids = deadUids.length ? await activeExitUids(tmdPool, deadUids) : new Set();
+    for (const r of rows) {
+      r.exit_initiated = !!(exitUids && r.availability_status === 'Dead' && exitUids.has(r.uid));
+      // Why Update Home is off for this row (null = allowed). The server checks
+      // again on publish (api/core-home/update.js) — this only drives the button.
+      r.update_home_block = updateHomeBlockReason({
+        availability: r.availability_status, exitActive: r.exit_initiated,
+      });
     }
 
     // Admin-only columns — acquisition price (our cost basis) and the owner /
