@@ -188,6 +188,16 @@ test('booking route: save / send / send_cp refused on Dead and on an active exit
   }
 });
 
+test('booking route: send_alert refused on Dead and on an active exit', async () => {
+  for (const w of [{ availability: 'Dead' }, { availability: 'Dead', exits: ['OHTEST1'] }]) {
+    setWorld(w);
+    const res = await postBooking('send_alert', { booking_id: 7 });
+    assert.equal(res.statusCode, 409, `${JSON.stringify(w)}: ${JSON.stringify(res.body)}`);
+    assert.match(res.body.error, /not for sale|exit/);
+    assert.equal(world.writes.length, 0);
+  }
+});
+
 test('booking route: draft save on an Available home still works', async () => {
   setWorld({ availability: 'Available' });
   const res = await postBooking('save');
